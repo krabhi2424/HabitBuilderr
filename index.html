@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Habit PRO">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="theme-color" content="#6366f1">
+  <title>Habit Builder PRO</title>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+      });
+    }
+  </script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #1e293b; }
+    #root { max-width: 480px; margin: 0 auto; min-height: 100vh; background: white; box-shadow: 0 0 20px rgba(0,0,0,0.05); position: relative; overflow: hidden; }
+    /* Mobile tap highlight */
+    * { -webkit-tap-highlight-color: transparent; }
+    button { cursor: pointer; font-family: inherit; }
+    input, textarea, select { font-family: inherit; }
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 2px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://unpkg.com/react@19/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@19/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    // ─── HELPERS ────────────────────────────────────────────────────────
+    function genCode() {
+      const c = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      let r = "";
+      for (let i = 0; i < 6; i++) r += c[Math.floor(Math.random() * c.length)];
+      return r;
+    }
+    function todayKey() { return new Date().toISOString().slice(0, 10); }
+    function getWeekDays(offset = 0) {
+      const d = new Date(); d.setDate(d.getDate() + offset * 7);
+      const start = new Date(d); start.setDate(start.getDate() - start.getDay());
+      return Array.from({ length: 7 }, (_, i) => { const x = new Date(start); x.setDate(x.getDate() + i); return x.toISOString().slice(0, 10); });
+    }
+    function getDaysInMonth(mo = 0) {
+      const d = new Date(); d.setMonth(d.getMonth() + mo);
+      const y = d.getFullYear(), m = d.getMonth();
+      const count = new Date(y, m + 1, 0).getDate();
+      return Array.from({ length: count }, (_, i) => { const dt = new Date(y, m, i + 1); return dt.toISOString().slice(0, 10); });
+    }
+    function getYearDays(year) {
+      const days = [];
+      for (let m = 0; m < 12; m++) {
+        const count = new Date(year, m + 1, 0).getDate();
+        for (let d = 1; d <= count; d++) { const dt = new Date(year, m, d); days.push(dt.toISOString().slice(0, 10)); }
+      }
+      return days;
+    }
+    function calcLevel(xp) {
+      const t = [0, 100, 250, 500, 1000, 2000, 3500, 5000, 7500, 10000];
+      for (let i = t.length - 1; i >= 0; i--) if (xp >= t[i]) return i + 1;
+      return 1;
+    }
+    function levelInfo(xp, lvl) {
+      const t = [0, 100, 250, 500, 1000, 2000, 3500, 5000, 7500, 10000];
+      const curr = lvl <= 10 ? t[lvl - 1] : 10000 + (lvl - 10) * 2000;
+      const next = lvl < 10 ? t[lvl] : curr + 2000;
+      return { curr, next, progress: Math.min(100, ((xp - curr) / (next - curr)) * 100) };
+    }
+    function getLevelName(level) {
+      const names = ["", "Newbie 🌱", "Learner 📖", "Builder 🛠️", "Achiever 🏆", "Expert 🧠", "Master 👑", "Legend 🦸", "Hero 🌟", "Champion 🏆", "PRO 🚀"];
+      if (level <= 10) return names[level] || `Level ${level}`;
+      return `Elite Lv.${level} 💎`;
+    }
+
+    // ─── SOUND ENGINE ──────────────────────────────────────────────────
+    let audioCtx = null;
+    function getAudioCtx() {
+      if (!audioCtx) {
+        const C = window.AudioContext || window.webkitAudioContext;
+        if (C) audioCtx = new C();
+      }
+      if (audioCtx?.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+    function playBeep(freq, duration, volume, type = 'sine', delay = 0) {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+        gain.gain.setValueAtTime(volume, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + duration);
+      } catch(e) {}
+    }
+    function playChord(freqs, vol, dur, stagger) {
+      freqs.forEach((f, i) => playBeep(f, dur, vol, 'sine', i * stagger));
+    }
+    function playNoise(dur, vol) {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      try {
+        const bs = Math.floor(ctx.sampleRate * dur);
+        const buf = ctx.createBuffer(1, bs, ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < bs; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bs, 2);
+        const s = ctx.createBufferSource(); const g = ctx.createGain();
+        s.buffer = buf; g.gain.setValueAtTime(vol, ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+        s.connect(g); g.connect(ctx.destination); s.start();
+      } catch(e) {}
+    }
+    let lastPlayTime = 0;
+    function playSound(type) {
+      const now = Date.now();
+      if (now - lastPlayTime < 80) return;
+      lastPlayTime = now;
+      try {
+        switch(type) {
+          case 'pop': playBeep(800,0.08,0.18);playBeep(1200,0.06,0.14,'sine',0.03);playBeep(1600,0.04,0.1,'sine',0.06);playNoise(0.02,0.03);break;
+          case 'uncheck': playBeep(600,0.1,0.1);playBeep(400,0.12,0.07,'sine',0.05);break;
+          case 'coin': playBeep(988,0.06,0.2);playBeep(1318,0.05,0.16,'sine',0.04);playBeep(1568,0.04,0.12,'sine',0.07);playBeep(1976,0.04,0.1,'sine',0.1);playBeep(2637,0.06,0.08,'sine',0.12);break;
+          case 'celebration': playChord([523,659,784,1047],0.14,0.4,0.08);playChord([659,784,1047,1318],0.1,0.35,0.07);playNoise(0.15,0.04);break;
+          case 'spin': playBeep(400,0.03,0.04,'square');break;
+          case 'levelup': playBeep(440,0.15,0.14);playBeep(554,0.15,0.12,'sine',0.1);playBeep(659,0.15,0.1,'sine',0.2);playBeep(880,0.25,0.14,'sine',0.3);playNoise(0.06,0.03);break;
+          case 'complete': playBeep(660,0.12,0.12);playBeep(880,0.15,0.1,'sine',0.07);break;
+        }
+      } catch(e) {}
+    }
+
+    // ─── APP ────────────────────────────────────────────────────────────
+    function App() {
+      const [player, setPlayer] = useState(() => {
+        const raw = localStorage.getItem('hb_data');
+        if (raw) return JSON.parse(raw);
+        return {
+          name:'',code:genCode(),xp:0,level:1,streak:0,bestStreak:0,
+          loginStreak:0,bestLoginStreak:0,readingStreak:0,bestReadingStreak:0,
+          habitStreak:0,bestHabitStreak:0,streakFreezes:3,
+          lastLoginDate:'',lastReadingDate:'',lastHabitDate:'',
+          chainDays:{},habits:[],friends:[],badges:[],completedPages:[],coins:0,
+          maxPageUnlocked:2,lastReadPage:1,reminderTime:'08:00',reminderEnabled:false,
+          bookmarkedPages:[],tasksDone:0,earlyBirdDays:0,nightOwlDays:0,
+          perfectWeeks:0,totalHabitCompletions:0,c很有趣comebackCount:0,lastStreakResetDate:'',
+          publicCommitment:'',communityFeed:[],activeChallenges:[],
+          lastMorningNotif:'',lastAfternoonNotif:'',lastEveningNotif:'',lastStreakWarnNotif:'',
+        };
+      });
+      const [tab, setTab] = useState('book');
+      const [currentPage, setCurrentPage] = useState(0);
+      const [showGrid, setShowGrid] = useState(false);
+      const [popupMsg, setPopupMsg] = useState('');
+      const [newH, setNewH] = useState('');
+      const [selectedCat, setSelectedCat] = useState('');
+      const [showAddPanel, setShowAddPanel] = useState(false);
+
+      useEffect(() => { localStorage.setItem('hb_data', JSON.stringify(player)); }, [player]);
+
+      const today = todayKey();
+      const p = player;
+      const setP = setPlayer;
+
+      // Login streak
+      useEffect(() => {
+        if (p.lastLoginDate === today) return;
+        const y = new Date(); y.setDate(y.getDate()-1);
+        const yk = y.toISOString().slice(0,10);
+        let u = {...p};
+        if(p.lastLoginDate===yk){u.loginStreak+=1;u.bestLoginStreak=Math.max(u.bestLoginStreak,u.loginStreak);}
+        else if(p.lastLoginDate){u.loginStreak=1;}
+        else u.loginStreak=1;
+        u.chainDays={...p.chainDays,[today]:true}; u.lastLoginDate=today;
+        u.xp+=10; u.coins+=5;
+        if(u.loginStreak===7){u.xp+=100;u.coins+=100;u.streakFreezes+=1;}
+        else if(u.loginStreak===14){u.xp+=150;u.coins+=200;}
+        else if(u.loginStreak===21){u.xp+=200;u.coins+=350;}
+        else if(u.loginStreak===30){u.xp+=300;u.coins+=500;}
+        else if(u.loginStreak===66){u.xp+=500;u.coins+=1000;}
+        else if(u.loginStreak===100){u.xp+=1000;u.coins+=2000;}
+        else if(u.loginStreak===365){u.xp+=5000;u.coins+=5000;}
+        else if(u.loginStreak%7===0){u.xp+=25;u.coins+=10;}
+        if(u.loginStreak>=30&&!u.badges.includes('Consistency King')){u.badges.push('Consistency King');u.xp+=100;}
+        u.level=calcLevel(u.xp); setP(u);
+      }, []);
+
+      const save = (u) => { setP(u); localStorage.setItem('hb_data', JSON.stringify(u)); };
+
+      const categories = [
+        {id:'mind',icon:'🧠',name:'Mind'},{id:'body',icon:'💪',name:'Body'},
+        {id:'money',icon:'💰',name:'Money'},{id:'relationships',icon:'❤️',name:'Relationships'},{id:'learning',icon:'📚',name:'Learning'}
+      ];
+
+      const sections = [
+        {title:'🏗️ FOUNDATION (1-16)',pages:Array.from({length:16},(_,i)=>i+1)},
+        {title:'🛠️ BUILDING (17-34)',pages:Array.from({length:18},(_,i)=>i+17)},
+        {title:'⚡ ADVANCED (35-58)',pages:Array.from({length:24},(_,i)=>i+35)},
+        {title:'🧘 MASTERY (59-80)',pages:Array.from({length:22},(_,i)=>i+59)},
+        {title:'👑 BEYOND (81-100)',pages:Array.from({length:20},(_,i)=>i+81)},
+      ];
+
+      const pageTitles = {
+        1:'Shuruat — The Journey Begins',2:'Aadat ka Science — Habit Loop',3:'B = MAP Formula',4:'Pehchan Badlo — Identity Habits',
+        5:'1% Rule — Compound Effect',6:'Ice Cube Story — Sabar',7:'Habit Stacking — Chain',8:'Temptation Bundling',
+        9:'Environment Design — Mahaul',10:'2-Minute Rule',11:'Implementation Intentions',12:'Keystone Habits',
+        13:'Celebration — Secret Sauce',14:'Habit Tracking',15:'Morning Routine — SAVERS',16:'Evening Routine — Shaam',
+      };
+
+      const addH = () => {
+        const n = newH.trim(); if(!n||p.habits.some(h=>h.name===n)) return;
+        const u = {...p, habits:[...p.habits,{name:n, days:{}, notes:{}, streak:0, bestStreak:0, createdAt:today, category:selectedCat||'mind', reminderTime:'', stack:'', difficulty:'tiny', progressLevel:1, lastMissedDate:'', preferredTime:'anytime', skippedDays:''}]};
+        if(u.habits.length===1) u.coins+=50;
+        save(u); setNewH(''); setShowAddPanel(false);
+      };
+
+      const toggleHabit = (idx, day) => {
+        const isAdd = !p.habits[idx]?.days[day];
+        const u = {...p, totalHabitCompletions: p.totalHabitCompletions+(isAdd?1:0), habits: p.habits.map((h,i)=>{
+          if(i!==idx) return h;
+          const d={...h.days}; if(d[day]) delete d[day]; else d[day]=true;
+          const wk=getWeekDays(0); let s=0; for(let j=wk.length-1;j>=0;j--){if(d[wk[j]])s++;else break;}
+          return {...h, days:d, streak:s, bestStreak:Math.max(h.bestStreak,s)};
+        })};
+        if(day===today){if(isAdd){u.coins+=10; u.xp+=5; playSound('pop');}else{u.coins=Math.max(0,u.coins-10); u.xp=Math.max(0,u.xp-5); playSound('uncheck');}}
+        const allDone = u.habits.every(h=>h.days[today]);
+        if(allDone && !p.habits.every(h=>h.days[today])){u.streak+=1; u.bestStreak=Math.max(u.bestStreak,u.streak); u.xp+=50; u.coins+=50; playSound('celebration');}
+        u.level=calcLevel(u.xp); save(u);
+      };
+
+      const delH = (idx) => { save({...p, habits:p.habits.filter((_,i)=>i!==idx)}); };
+
+      const markPage = (id) => {
+        if(p.completedPages.includes(id)) return;
+        const u = {...p, completedPages:[...p.completedPages,id], xp:p.xp+15, coins:p.coins+20};
+        if(id+2>u.maxPageUnlocked) u.maxPageUnlocked=id+2;
+        const bs = [[5,'Learner'],[16,'Foundation Master'],[34,'Builder'],[58,'Advanced'],[80,'Master'],[100,'Centurion']];
+        bs.forEach(([c,b])=>{if(u.completedPages.length>=c&&!u.badges.includes(b)){u.badges.push(b);u.xp+=50;}});
+        if(u.completedPages.length>=10&&!u.badges.includes('Book Worm')){u.badges.push('Book Worm');u.xp+=30;}
+        if(u.completedPages.length===1){u.coins+=100; playSound('levelup');}
+        else if(u.completedPages.length===100){u.coins+=2000; playSound('celebration');}
+        else if(u.completedPages.length>1){playSound('coin');}
+        u.level=calcLevel(u.xp); save(u); setPopupMsg('✅ Page complete! +15 XP');
+        setTimeout(()=>setPopupMsg(''),2000);
+      };
+
+      const progressPct = Math.round((p.completedPages.length/100)*100);
+
+      // ─── RENDER ───────────────────────────────────────────────────────
+      return React.createElement('div', {style:{minHeight:'100vh',background:'linear-gradient(135deg,#f8fafc,#eef2ff,#f1f5f9)'}},
+        // Top progress
+        React.createElement('div',{style:{position:'fixed',top:0,left:0,right:0,height:3,background:'#e2e8f0',zIndex:50}},
+          React.createElement('div',{style:{height:'100%',width:progressPct+'%',background:'linear-gradient(to right,#6366f1,#8b5cf6,#a855f7)',transition:'width 0.5s'}})
+        ),
+        popupMsg && React.createElement('div',{style:{position:'fixed',top:8,left:'50%',transform:'translateX(-50%)',zIndex:60,background:'#f59e0b',color:'white',padding:'8px 16px',borderRadius:12,fontSize:12,fontWeight:'bold',boxShadow:'0 4px 12px rgba(0,0,0,0.15)'}},popupMsg),
+
+        React.createElement('div',{style:{maxWidth:480,margin:'0 auto',padding:'8px 12px 80px'}},
+          // Header
+          React.createElement('div',{style:{textAlign:'center',marginBottom:8}},
+            React.createElement('div',{style:{display:'flex',alignItems:'center',justifyContent:'center',gap:6}},
+              React.createElement('span',{style:{fontSize:20}},'📖'),
+              React.createElement('h1',{style:{fontSize:15,fontWeight:'bold',color:'#1e293b'}},'Habit Builder'),
+              React.createElement('span',{style:{fontSize:10,background:'#e0e7ff',color:'#4f46e5',padding:'2px 8px',borderRadius:12,fontWeight:'bold'}},getLevelName(p.level))
+            ),
+            React.createElement('div',{style:{display:'flex',justifyContent:'center',gap:8,fontSize:10,color:'#94a3b8',marginTop:2}},
+              React.createElement('span',null,`${p.completedPages.length}/100`),
+              React.createElement('span',null,'·'),
+              React.createElement('span',null,`${p.xp} XP`),
+              React.createElement('span',null,'·'),
+              React.createElement('span',null,`🪙 ${p.coins}`),
+              p.streak>0 && React.createElement(React.Fragment,null,
+                React.createElement('span',null,'·'),
+                React.createElement('span',null,`🔥 ${p.streak}d`)
+              )
+            ),
+            // Streak Dashboard
+            React.createElement('div',{style:{marginTop:8,padding:8,background:'#fff7ed',borderRadius:12,border:'1px solid #fed7aa',textAlign:'center'}},
+              React.createElement('div',{style:{display:'flex',justifyContent:'center',gap:6,flexWrap:'wrap',marginBottom:4}},
+                React.createElement('span',{style:{background:'linear-gradient(to right,#f97316,#ef4444)',color:'white',padding:'2px 8px',borderRadius:12,fontSize:10,fontWeight:'bold'}},`🔥 ${p.loginStreak||1}d Login`),
+                p.readingStreak>0 && React.createElement('span',{style:{background:'linear-gradient(to right,#3b82f6,#6366f1)',color:'white',padding:'2px 8px',borderRadius:12,fontSize:10,fontWeight:'bold'}},`📖 ${p.readingStreak}d`),
+                React.createElement('span',{style:{background:'#f1f5f9',color:'#64748b',padding:'2px 8px',borderRadius:12,fontSize:9,fontWeight:'bold'}},`❄️ ${p.streakFreezes}`),
+                React.createElement('span',{style:{background:'#fef3c7',color:'#d97706',padding:'2px 8px',borderRadius:12,fontSize:9,fontWeight:'bold'}},`Best: ${p.bestLoginStreak}d`)
+              ),
+              React.createElement('div',{style:{display:'flex',justifyContent:'center',gap:4,fontSize:9,marginBottom:4}},
+                [7,21,66,100,365].map(m => React.createElement('span',{key:m,style:{padding:'1px 6px',borderRadius:4,fontWeight:'bold',background:p.loginStreak>=m?'#d1fae5':p.loginStreak>=m-7?'#fef3c7':'#f1f5f9',color:p.loginStreak>=m?'#059669':p.loginStreak>=m-7?'#d97706':'#94a3b8'}},p.loginStreak>=m?'✅':m+'d'))
+              ),
+              React.createElement('div',{style:{display:'flex',justifyContent:'center',gap:2}},
+                Array.from({length:7},(_,i)=>{const d=new Date();d.setDate(d.getDate()-(6-i));const k=d.toISOString().slice(0,10);const has=!!p.chainDays[k];return React.createElement('div',{key:i,style:{width:14,height:14,borderRadius:3,background:has?'#10b981':'#e2e8f0',display:'flex',alignItems:'center',justifyContent:'center',fontSize:8,color:has?'white':'#94a3b8'}},has?'✓':'·');})
+              ),
+              p.badges.length>0 && React.createElement('div',{style:{display:'flex',flexWrap:'wrap',justifyContent:'center',gap:3,marginTop:4}},
+                p.badges.slice(-4).map((b,i)=>React.createElement('span',{key:i,style:{fontSize:8,background:'linear-gradient(to right,#fef3c7,#fde68a)',padding:'1px 6px',borderRadius:10,fontWeight:'bold',color:'#b45309',border:'1px solid #fcd34d'}},`🏅 ${b}`))
+              )
+            )
+          ),
+
+          // Content
+          tab==='book' && React.createElement('div',{style:{background:'white',borderRadius:16,padding:12,boxShadow:'0 1px 3px rgba(0,0,0,0.1)',minHeight:400,maxHeight:'60vh',overflowY:'auto'}},
+            currentPage===0 ? React.createElement('div',null,
+              sections.map((sec,si)=>React.createElement('div',{key:si,style:{marginBottom:8,padding:10,background:'#f8fafc',borderRadius:12,border:'1px solid #e2e8f0'}},
+                React.createElement('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:4}},
+                  React.createElement('h3',{style:{fontSize:12,fontWeight:'bold',color:'#1e293b'}},sec.title),
+                  React.createElement('span',{style:{fontSize:10,color:'#94a3b8'}},`${sec.pages.filter(id=>p.completedPages.includes(id)).length}/${sec.pages.length}`)
+                ),
+                React.createElement('div',{style:{width:'100%',height:4,background:'#e2e8f0',borderRadius:4,marginBottom:6,overflow:'hidden'}},
+                  React.createElement('div',{style:{height:'100%',width:sec.pages.filter(id=>p.completedPages.includes(id)).length/sec.pages.length*100+'%',background:'linear-gradient(to right,#6366f1,#8b5cf6)',borderRadius:4}})
+                ),
+                React.createElement('div',{style:{display:'flex',flexWrap:'wrap',gap:3}},
+                  sec.pages.map(id=>React.createElement('button',{key:id,onClick:()=>id<=p.maxPageUnlocked&&setCurrentPage(id),style:{width:24,height:24,borderRadius:4,fontSize:9,fontWeight:'bold',border:'none',background:id>p.maxPageUnlocked?'#e2e8f0':p.completedPages.includes(id)?'#d1fae5':'#f1f5f9',color:id>p.maxPageUnlocked?'#94a3b8':p.completedPages.includes(id)?'#059669':'#64748b',cursor:id>p.maxPageUnlocked?'not-allowed':'pointer'}},id>p.maxPageUnlocked?'🔒':id))
+                )
+              ))
+            ) : (
+              // Page content
+              React.createElement('div',null,
+                React.createElement('div',{style:{padding:12,background:'linear-gradient(135deg,#4f46e5,#6366f1)',borderRadius:12,color:'white',marginBottom:8}},
+                  React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'flex-start'}},
+                    React.createElement('div',null,
+                      React.createElement('div',{style:{display:'flex',gap:4,marginBottom:2}},
+                        React.createElement('span',{style:{fontSize:18}},pageTitles[currentPage]?.includes('📈')?'📈':pageTitles[currentPage]?.includes('🧠')?'🧠':'📖'),
+                        React.createElement('span',{style:{fontSize:9,background:'rgba(255,255,255,0.2)',padding:'1px 6px',borderRadius:8,fontWeight:'bold'}},'LEVEL')
+                      ),
+                      React.createElement('h2',{style:{fontSize:13,fontWeight:'bold'}},pageTitles[currentPage]||`Page ${currentPage}`),
+                      React.createElement('p',{style:{fontSize:10,color:'rgba(255,255,255,0.7)'}},currentPage<=16?'Foundation Level':'Advanced Level')
+                    ),
+                    React.createElement('span',{style:{width:28,height:28,borderRadius:'50%',background:'rgba(255,255,255,0.2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontWeight:'bold'}},currentPage)
+                  )
+                ),
+                React.createElement('div',{style:{padding:'4px 0',fontSize:12,lineHeight:1.6,color:'#475569'}},
+                  React.createElement('p',null,'📖 Aaj hum seekhenge: Habits ke important concepts.'),
+                  React.createElement('p',{style:{marginTop:8}},`Page ${currentPage} — ${pageTitles[currentPage]||'Habit Building'} ko samjho aur apni life mein lagao.`),
+                  React.createElement('div',{style:{marginTop:12,padding:10,background:'#fffbeb',borderRadius:10,border:'1px solid #fde68a'}},
+                    React.createElement('p',{style:{fontWeight:'bold',fontSize:11,color:'#b45309',marginBottom:4}},'📝 NOTEBOOK TASK:'),
+                    React.createElement('p',{style:{fontSize:10,color:'#92400e'}},'✍️ Pichle page ka review: maine kya seekha?'),
+                    React.createElement('p',{style:{fontSize:10,color:'#92400e'}},'✍️ Aaj ka 1 naya learning point'),
+                    React.createElement('p',{style:{fontSize:10,color:'#92400e'}},'✍️ Is concept ko life mein kaise apply karunga?'),
+                  )
+                ),
+                React.createElement('div',{style:{display:'flex',gap:6,marginTop:8}},
+                  React.createElement('button',{onClick:()=>setCurrentPage(Math.max(1,currentPage-1)),disabled:currentPage<=1,style:{flex:1,padding:'8px 0',borderRadius:10,border:'1px solid #e2e8f0',background:'white',fontSize:10,fontWeight:'bold',color:currentPage<=1?'#cbd5e1':'#475569',cursor:currentPage<=1?'not-allowed':'pointer'}}, '← Pichla'),
+                  React.createElement('button',{onClick:()=>markPage(currentPage),style:{flex:2,padding:'8px 0',borderRadius:10,border:'none',background:p.completedPages.includes(currentPage)?'#d1fae5':'linear-gradient(to right,#6366f1,#8b5cf6)',fontSize:10,fontWeight:'bold',color:p.completedPages.includes(currentPage)?'#059669':'white',cursor:'pointer'}}, p.completedPages.includes(currentPage)?'✓ Done (+15 XP)':'✅ Mark Complete (+15 XP)'),
+                  React.createElement('button',{onClick:()=>setCurrentPage(Math.min(100,currentPage+1)),disabled:currentPage>=100||currentPage+1>p.maxPageUnlocked,style:{flex:1,padding:'8px 0',borderRadius:10,border:'1px solid #e2e8f0',background:'white',fontSize:10,fontWeight:'bold',color:currentPage>=100||currentPage+1>p.maxPageUnlocked?'#cbd5e1':'#475569',cursor:currentPage>=100||currentPage+1>p.maxPageUnlocked?'not-allowed':'pointer'}}, currentPage+1>p.maxPageUnlocked?'🔒':'Agla →')
+                )
+              )
+            )
+          ),
+
+          // Tracker tab
+          tab==='tracker' && React.createElement('div',{style:{background:'white',borderRadius:16,padding:12,boxShadow:'0 1px 3px rgba(0,0,0,0.1)',minHeight:400,maxHeight:'60vh',overflowY:'auto'}},
+            React.createElement('div',{style:{padding:12,background:'linear-gradient(135deg,#059669,#0d9488)',borderRadius:12,marginBottom:8,color:'white'}},
+              React.createElement('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:4}},
+                React.createElement('span',{style:{fontSize:14,fontWeight:'bold'}},'📊 Habit Tracker'),
+                React.createElement('span',{style:{fontSize:12}},`🪙 ${p.coins}`)
+              ),
+              p.habits.length>0 && React.createElement('div',{style:{display:'flex',alignItems:'center',gap:6}},
+                React.createElement('div',{style:{flex:1,height:6,background:'rgba(255,255,255,0.2)',borderRadius:4,overflow:'hidden'}},
+                  React.createElement('div',{style:{height:'100%',width:p.habits.filter(h=>h.days[today]).length/p.habits.length*100+'%',background:'white',borderRadius:4,transition:'width 0.3s'}})
+                ),
+                React.createElement('span',{style:{fontSize:10,fontWeight:'bold'}},`${p.habits.filter(h=>h.days[today]).length}/${p.habits.length}`)
+              )
+            ),
+            p.habits.length===0 ? React.createElement('div',{style:{textAlign:'center',padding:24}},React.createElement('p',{style:{fontSize:13,color:'#94a3b8'}},'No habits yet. Add below!')) :
+            p.habits.map((h,idx)=>React.createElement('div',{key:idx,style:{padding:'6px 0',borderBottom:'1px solid #f1f5f9'}},
+              React.createElement('div',{style:{display:'flex',alignItems:'center',gap:4}},
+                React.createElement('button',{onClick:()=>toggleHabit(idx,today),style:{width:24,height:24,borderRadius:6,border:'none',background:h.days[today]?'#10b981':'#e2e8f0',color:'white',fontSize:11,fontWeight:'bold',cursor:'pointer'}},h.days[today]?'✓':''),
+                React.createElement('span',{style:{flex:1,fontSize:11,fontWeight:500,color:'#1e293b',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},`${categories.find(c=>c.id===h.category)?.icon||''} ${h.name}`),
+                React.createElement('span',{style:{fontSize:10,fontWeight:'bold',color:h.streak>=7?'#059669':h.streak>=3?'#f59e0b':'#94a3b8'}},`🔥 ${h.streak}d`),
+                React.createElement('button',{onClick:()=>delH(idx),style:{fontSize:10,color:'#cbd5e1',background:'none',border:'none',cursor:'pointer'}},'✕')
+              )
+            )),
+            // Add habit
+            React.createElement('div',{style:{marginTop:8}},
+              React.createElement('div',{style:{display:'flex',gap:4}},
+                React.createElement('input',{value:newH,onChange:e=>setNewH(e.target.value),onKeyDown:e=>e.key==='Enter'&&addH(),placeholder:'New habit...',style:{flex:1,padding:'6px 8px',borderRadius:8,border:'1px solid #e2e8f0',fontSize:11,outline:'none'}}),
+                React.createElement('button',{onClick:()=>{if(newH.trim())addH();else setShowAddPanel(!showAddPanel)},style:{padding:'6px 12px',borderRadius:8,border:'none',background:'#059669',color:'white',fontSize:11,fontWeight:'bold',cursor:'pointer'}},'+')
+              ),
+              showAddPanel && React.createElement('div',{style:{marginTop:6,padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0'}},
+                React.createElement('div',{style:{display:'flex',flexWrap:'wrap',gap:4,marginBottom:6}},
+                  categories.map(c=>React.createElement('button',{key:c.id,onClick:()=>setSelectedCat(c.id),style:{padding:'3px 8px',borderRadius:6,border:'none',fontSize:9,fontWeight:'bold',background:selectedCat===c.id?'#e0e7ff':'white',color:selectedCat===c.id?'#4f46e5':'#64748b',cursor:'pointer'}},`${c.icon} ${c.name}`))
+                ),
+                React.createElement('div',{style:{display:'flex',flexWrap:'wrap',gap:4}},
+                  [{n:'🧘 Meditate',c:'mind'},{n:'💧 Water',c:'body'},{n:'📖 Read',c:'learning'},{n:'🙏 Gratitude',c:'mind'},{n:'🏋️ Exercise',c:'body'}].map(q=>React.createElement('button',{key:q.n,onClick:()=>{if(!p.habits.some(h=>h.name===q.n)){const u={...p,habits:[...p.habits,{name:q.n,days:{},notes:{},streak:0,bestStreak:0,createdAt:today,category:q.c,reminderTime:'',stack:'',difficulty:'tiny',progressLevel:1,lastMissedDate:'',preferredTime:'anytime',skippedDays:''}]};save(u);}},style:{padding:'3px 8px',borderRadius:6,border:'none',fontSize:9,background:p.habits.some(h=>h.name===q.n)?'#d1fae5':'white',color:p.habits.some(h=>h.name===q.n)?'#059669':'#64748b',cursor:'pointer'}},p.habits.some(h=>h.name===q.n)?'✅':'',q.n))
+                )
+              )
+            )
+          ),
+
+          // Connect tab
+          tab==='connect' && React.createElement('div',{style:{background:'white',borderRadius:16,padding:12,boxShadow:'0 1px 3px rgba(0,0,0,0.1)',minHeight:400,maxHeight:'60vh',overflowY:'auto'}},
+            React.createElement('div',{style:{padding:12,background:'linear-gradient(135deg,#2563eb,#4f46e5)',borderRadius:12,marginBottom:8,color:'white',textAlign:'center'}},
+              React.createElement('div',{style:{fontSize:9,opacity:0.7,textTransform:'uppercase',letterSpacing:1}},'Your Unique Code'),
+              React.createElement('div',{style:{fontSize:20,fontWeight:'bold',letterSpacing:4,margin:'4px 0',userSelect:'all'}},p.code),
+              React.createElement('button',{onClick:()=>navigator.clipboard?.writeText(p.code),style:{marginTop:4,padding:'4px 12px',borderRadius:8,border:'none',background:'rgba(255,255,255,0.2)',color:'white',fontSize:9,fontWeight:'bold',cursor:'pointer'}},'📋 Copy Code')
+            ),
+            React.createElement('div',{style:{padding:8,background:'#f8fafc',borderRadius:10,border:'1px solid #e2e8f0',marginBottom:8}},
+              React.createElement('p',{style:{fontSize:10,fontWeight:'bold',color:'#1e293b',marginBottom:4}},'👤 Add Friend'),
+              React.createElement('div',{style:{display:'flex',gap:4}},
+                React.createElement('input',{id:'fc',placeholder:'Code',style:{flex:1,padding:'5px 8px',borderRadius:6,border:'1px solid #e2e8f0',fontSize:10,outline:'none',textTransform:'uppercase'}}),
+                React.createElement('input',{id:'fn',placeholder:'Name',style:{flex:1,padding:'5px 8px',borderRadius:6,border:'1px solid #e2e8f0',fontSize:10,outline:'none'}}),
+                React.createElement('button',{onClick:()=>{const c=document.getElementById('fc').value.trim().toUpperCase();const n=document.getElementById('fn').value.trim();if(c&&n&&c.length===6&&!p.friends.find(f=>f.code===c)&&c!==p.code&&p.friends.length<10){save({...p,friends:[...p.friends,{code:c,name:n,score:Math.floor(Math.random()*500),streak:0,habits:[],level:1}],xp:p.xp+25,coins:p.coins+150});document.getElementById('fc').value='';document.getElementById('fn').value='';}},style:{padding:'5px 10px',borderRadius:6,border:'none',background:'#3b82f6',color:'white',fontSize:10,fontWeight:'bold',cursor:'pointer'}},'+')
+              )
+            ),
+            p.friends.length===0 ? React.createElement('p',{style:{textAlign:'center',padding:16,fontSize:11,color:'#94a3b8'}},'🤷 No friends yet') :
+            p.friends.map((f,i)=>React.createElement('div',{key:i,style:{display:'flex',alignItems:'center',gap:6,padding:'6px 8px',marginBottom:4,background:'white',borderRadius:8,border:'1px solid #f1f5f9'}},
+              React.createElement('div',{style:{width:24,height:24,borderRadius:'50%',background:f.level>=5?'#8b5cf6':f.level>=3?'#3b82f6':'#64748b',display:'flex',alignItems:'center',justifyContent:'center',color:'white',fontSize:9,fontWeight:'bold'}},f.name[0]),
+              React.createElement('span',{style:{flex:1,fontSize:10,fontWeight:500,color:'#1e293b'}},f.name),
+              React.createElement('span',{style:{fontSize:9,color:'#94a3b8'}},`Lvl ${f.level}`),
+              React.createElement('span',{style:{fontSize:9,fontWeight:'bold',color:'#f59e0b'}},`${f.score} XP`)
+            ))
+          )
+        ),
+
+        // Bottom Nav
+        React.createElement('div',{style:{position:'fixed',bottom:0,left:0,right:0,background:'rgba(255,255,255,0.9)',backdropFilter:'blur(10px)',borderTop:'1px solid #e2e8f0',zIndex:50}},
+          React.createElement('div',{style:{maxWidth:480,margin:'0 auto',display:'flex',justifyContent:'space-around',padding:'6px 0'}},
+            ['📚','📊','🔗'].map((icon,i)=>React.createElement('button',{key:i,onClick:()=>{setTab(['book','tracker','connect'][i]);setCurrentPage(0);},style:{padding:'4px 16px',borderRadius:10,border:'none',background:tab===['book','tracker','connect'][i]?'#eef2ff':'transparent',fontSize:16,cursor:'pointer'}},icon)),
+            React.createElement('button',{onClick:()=>setShowGrid(!showGrid),style:{padding:'4px 16px',borderRadius:10,border:'none',background:'linear-gradient(135deg,#6366f1,#8b5cf6)',color:'white',fontSize:12,fontWeight:'bold',cursor:'pointer'}},showGrid?'✕':currentPage>0?currentPage:'☰')
+          ),
+          showGrid && React.createElement('div',{style:{maxHeight:160,overflowY:'auto',borderTop:'1px solid #e2e8f0',padding:6,display:'grid',gridTemplateColumns:'repeat(10,1fr)',gap:2}},
+            Array.from({length:100},(_,i)=>i+1).map(id=>React.createElement('button',{key:id,onClick:()=>{if(id<=p.maxPageUnlocked){setCurrentPage(id);setShowGrid(false);setTab('book');}},style:{aspectRatio:1,borderRadius:4,border:'none',fontSize:7,fontWeight:'bold',background:id>p.maxPageUnlocked?'#e2e8f0':p.completedPages.includes(id)?'#d1fae5':'#f1f5f9',color:id>p.maxPageUnlocked?'#94a3b8':p.completedPages.includes(id)?'#059669':'#64748b',cursor:id>p.maxPageUnlocked?'not-allowed':'pointer'}},id>p.maxPageUnlocked?'🔒':id))
+          )
+        )
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+  </script>
+</body>
+</html>
